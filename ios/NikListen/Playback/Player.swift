@@ -225,31 +225,30 @@ final class Player: ObservableObject {
         }
         loadTask = Task { [weak self] in
             guard let self else { return }
-            async let saavnTask = Innertube.shared.saavnStream(
-                title: song.title, artist: song.artist, durationMs: song.durationMs
-            )
-            async let ytTask: Innertube.Stream? = try? await Innertube.shared.stream(song.videoId)
-            if let fastSaavn = await saavnTask, !Task.isCancelled, self.current?.videoId == song.videoId {
-                self.playStream(fastSaavn, for: song, autoplay: play)
+            do {
+                let stream = try await Innertube.shared.stream(song.videoId)
+                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+                self.playStream(stream, for: song, autoplay: play)
                 if self.queue.indices.contains(self.index + 1) {
                     let nxtId = self.queue[self.index + 1].videoId
                     Task { await Innertube.shared.prewarm(nxtId) }
                 }
-                return
-            }
-            if let yt = await ytTask, !Task.isCancelled, self.current?.videoId == song.videoId {
-                self.playStream(yt, for: song, autoplay: play)
-                if self.queue.indices.contains(self.index + 1) {
-                    let nxtId = self.queue[self.index + 1].videoId
-                    Task { await Innertube.shared.prewarm(nxtId) }
+            } catch {
+                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+                if !self.triedFallback {
+                    self.triedFallback = true
+                    if let fallback = await Innertube.shared.saavnFallbackStream(
+                        videoId: song.videoId, title: song.title, artist: song.artist, durationMs: song.durationMs
+                    ), !Task.isCancelled, self.current?.videoId == song.videoId {
+                        self.playStream(fallback, for: song, autoplay: play)
+                        return
+                    }
                 }
-                return
+                self.isBuffering = false
+                self.error = "\(error)"
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
             }
-            guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
-            self.isBuffering = false
-            self.error = "Unable to load stream"
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
         }
     }
 
@@ -267,7 +266,7 @@ final class Player: ObservableObject {
             asset.resourceLoader.setDelegate(loader, queue: loader.queue)
             item = AVPlayerItem(asset: asset)
         }
-        item.preferredForwardBufferDuration = 5
+        item.preferredForwardBufferDuration = 2
         setLoudness(stream.loudnessDb)
         if let ms = stream.durationMs, ms > 0 { duration = Double(ms) / 1000 }
         start(item, playing: play)

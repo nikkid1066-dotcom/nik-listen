@@ -23,6 +23,12 @@ public actor Innertube {
         var deviceModel: String?
         var androidSdkVersion: Int?
 
+        /** VisionOS YouTube: serves unciphered direct AAC MP4 without HEAD 403 or 1 MB cap. */
+        static let visionOS = PlayerClient(
+            name: "VISIONOS", version: "0.1", id: "101",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            osName: "iOS", osVersion: "18.0", deviceMake: "Apple", deviceModel: "RealityDevice14,1"
+        )
         /** iPhone YouTube: answered without a login, a token or a signature, and it serves AAC. */
         static let ios = PlayerClient(
             name: "IOS", version: "21.26.4", id: "5",
@@ -135,7 +141,7 @@ public actor Innertube {
             _ = try? await home()
         }
         var lastError: Error = Failure.noStream
-        for client in [PlayerClient.androidVR, .ios, .iosRecent] {
+        for client in [PlayerClient.visionOS, .ios, .iosRecent, .androidVR] {
             do {
                 let response = try await postPlayer(videoId, client)
                 let status = response.o("playabilityStatus").s("status")
@@ -225,7 +231,7 @@ public actor Innertube {
         let data = response.o("streamingData")
         let loudness = response.o("playerConfig").o("audioConfig")?["loudnessDb"]?.doubleValue
         let durationMs = response.o("videoDetails").s("lengthSeconds").flatMap { Int64($0) }.map { $0 * 1000 }
-        let headers = ["User-Agent": client.userAgent]
+        let headers = client.name == "VISIONOS" ? [:] : ["User-Agent": client.userAgent]
         let audio = (data.a("adaptiveFormats") ?? []).filter { f in
             let mime = Optional(f).s("mimeType") ?? ""
             return mime.hasPrefix("audio/mp4") && Optional(f).s("url") != nil

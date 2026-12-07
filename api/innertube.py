@@ -26,6 +26,19 @@ YOUTUBE_BASE = "https://www.youtube.com/youtubei/v1"
 
 PLAYER_CLIENTS = [
     {
+        "name": "VISIONOS",
+        "version": "0.1",
+        "id": "101",
+        "userAgent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        ),
+        "osName": "iOS",
+        "osVersion": "18.0",
+        "deviceMake": "Apple",
+        "deviceModel": "RealityDevice14,1",
+    },
+    {
         "name": "IOS",
         "version": "21.26.4",
         "id": "5",
