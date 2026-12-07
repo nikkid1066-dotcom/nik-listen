@@ -856,8 +856,7 @@ def _decrypt_saavn_url(enc: str) -> str | None:
 
 
 def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = True) -> dict[str, Any] | None:
-    """strict=False is for when YouTube won't play at all: a little more length
-    difference is allowed and the credits needn't match, but the title still must."""
+    """strict=False is the second try: length and credits needn't match, but the title still must."""
     if not title:
         return None
     ct, ca = clean_track_meta(title, artist)
@@ -882,7 +881,7 @@ def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = Tr
     wanted_title = _plain(ct)
     wanted_ver = _versions(ct)
     is_video_upload = bool(VIDEO_WORD_RE.search(title))
-    max_delta = 30 if is_video_upload else (6 if strict else 15)
+    max_delta = 30 if is_video_upload else 6
     asked_people = [_plain(p) for p in re.split(r",|&| x | feat\.? | featuring | ft\.? | and ", artist, flags=re.IGNORECASE) if _plain(p)]
     for r in results[:8]:
         info = r.get("more_info") or {}
@@ -892,7 +891,8 @@ def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = Tr
             dur = float(info.get("duration") or 0)
         except (TypeError, ValueError):
             continue
-        if duration_sec > 0 and abs(dur - duration_sec) > max_delta:
+        # The looser pass ignores length: YouTube's video cuts often run longer than the track.
+        if strict and duration_sec > 0 and abs(dur - duration_sec) > max_delta:
             continue
         rtitle = str(r.get("title") or "")
         if _plain(rtitle) != wanted_title or _versions(rtitle) != wanted_ver:
