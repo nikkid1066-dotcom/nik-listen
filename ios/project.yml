@@ -35,9 +35,10 @@ targets:
     info:
       path: NikListen/Info.plist
       properties:
-        CFBundleDisplayName: Nik Listen
+        CFBundleDisplayName: nik-listen
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UIUserInterfaceStyle: Dark

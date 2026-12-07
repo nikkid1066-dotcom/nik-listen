@@ -59,7 +59,7 @@ jobs:
         id: ipa
         working-directory: ios
         run: |
-          file="NikListen-iOS-unsigned.ipa"
+          file="nik-listen-iOS-unsigned.ipa"
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/NikListen.app Payload/
           zip -qry "$file" Payload
@@ -68,5 +68,20 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NikListen-iOS-unsigned
+          name: nik-listen-iOS-unsigned
           path: ${{ steps.ipa.outputs.file }}
+
+      - name: Publish direct .ipa release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "${{ steps.ipa.outputs.file }}" nik-listen-iOS.ipa
+          title="nik-listen for iPhone v1.0.0"
+          notes="Unsigned IPA for ESign, Feather, SideStore, AltStore, or Sideloadly (built from ${GITHUB_SHA::7})."
+          if gh release view ios > /dev/null 2>&1; then
+            gh release edit ios --title "$title" --notes "$notes" --prerelease
+          else
+            gh release create ios --target "$GITHUB_SHA" --prerelease --title "$title" --notes "$notes"
+          fi
+          gh release upload ios nik-listen-iOS.ipa --clobber
