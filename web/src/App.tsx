@@ -267,7 +267,6 @@ export default function App() {
         }
 
         let srcUrl = '';
-        let saavnBackup: string | null = null;
         if (song.radioStreamUrl) {
           srcUrl = song.radioStreamUrl;
           setStreamLabel('Live Radio');
@@ -280,17 +279,11 @@ export default function App() {
             setStreamLabel('Offline Cache');
             dspRef.current.setLoudnessDb(null, false);
           } else {
-            // YouTube sometimes bot-checks one of the server's instances; a second ask usually lands on another.
-            let info;
-            try {
-              info = await resolveStream(song, useSaavnAddon);
-            } catch {
-              info = await resolveStream(song, true);
-            }
+            // Every song plays from JioSaavn; YouTube audio isn't used on the web.
+            const info = await resolveStream(song, useSaavnAddon);
             srcUrl = info.playUrl;
-            saavnBackup = info.yt && info.saavn ? info.saavn.url : null;
-            setStreamLabel(info.yt ? `YouTube Music (${info.yt.client ?? 'Audio'})` : 'JioSaavn 320kbps AAC');
-            dspRef.current.setLoudnessDb(info.yt?.loudnessDb ?? null, normalizeAudio);
+            setStreamLabel('JioSaavn 320kbps AAC');
+            dspRef.current.setLoudnessDb(null, false);
           }
         }
 
@@ -300,16 +293,7 @@ export default function App() {
         (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch =
           remix === 'normal' ? keepPitch : cfg.preservesPitch;
 
-        try {
-          await audio.play();
-        } catch (playErr) {
-          // The YouTube proxy can still be refused on the instance that serves the audio; JioSaavn then.
-          if (!saavnBackup || (playErr instanceof DOMException && playErr.name === 'NotAllowedError')) throw playErr;
-          audio.src = saavnBackup;
-          setStreamLabel('JioSaavn 320kbps AAC');
-          dspRef.current.setLoudnessDb(null, false);
-          await audio.play();
-        }
+        await audio.play();
         setPlaying(true);
 
         if (inRoom && bcRef.current) {

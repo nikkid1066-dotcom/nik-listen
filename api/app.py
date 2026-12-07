@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 from flask import Flask, Response, jsonify, request, stream_with_context
@@ -129,58 +129,33 @@ def saavn_lookup():
 
 @app.get("/api/stream")
 def stream_info():
+    """Songs play from JioSaavn only: YouTube bot-checks Vercel's servers, so its audio is no longer used."""
     video_id = (request.args.get("videoId") or "").strip()
-    if not video_id:
-        return jsonify({"error": "Missing videoId"}), 400
-    title = request.args.get("title") or ""
-    artist_name = request.args.get("artist") or ""
+    title = (request.args.get("title") or "").strip()
+    artist_name = (request.args.get("artist") or "").strip()
     duration_sec = int(request.args.get("duration") or 0)
-    use_saavn = request.args.get("saavn", "1") != "0"
-
-    try:
-        yt_info = _resolve_stream(video_id)
-    except Exception as exc:  # noqa: BLE001
-        yt_info = None
-        yt_err = str(exc)
-    else:
-        yt_err = None
+    if not title:
+        return jsonify({"error": "Missing title"}), 400
 
     saavn = None
-    if use_saavn and title:
+    for strict in (True, False):
         try:
-            saavn = find_saavn_320(title, artist_name, duration_sec)
-        except Exception:
+            saavn = find_saavn_320(title, artist_name, duration_sec, strict=strict)
+        except Exception:  # noqa: BLE001
             saavn = None
-        # YouTube refused this server: a looser JioSaavn match beats no music at all.
-        if not saavn and not yt_info:
-            try:
-                saavn = find_saavn_320(title, artist_name, duration_sec, strict=False)
-            except Exception:
-                saavn = None
+        if saavn:
+            break
+    if not saavn:
+        return jsonify({"error": f"\"{title}\" isn't available on JioSaavn"}), 404
 
-    if not yt_info and not saavn:
-        if yt_err and "not a bot" in yt_err.lower():
-            yt_err = "YouTube is blocking the server right now and this song isn't on JioSaavn. Try again in a moment."
-        return jsonify({"error": yt_err or "No playable stream available"}), 502
-
-    proxy_yt = f"/api/stream/proxy?videoId={video_id}"
+    # Through our proxy so the page's audio effects (Web Audio) can read it.
+    play_url = f"/api/stream/proxy?url={quote(saavn['url'], safe='')}"
     return jsonify(
         {
             "videoId": video_id,
-            "playUrl": proxy_yt if yt_info else saavn["url"],
-            "source": "JioSaavn 320kbps AAC" if (saavn and not yt_info) else "YouTube Music",
-            "yt": (
-                {
-                    "proxyUrl": proxy_yt,
-                    "mimeType": yt_info.get("mimeType"),
-                    "bitrate": yt_info.get("bitrate"),
-                    "loudnessDb": yt_info.get("loudnessDb"),
-                    "durationMs": yt_info.get("durationMs"),
-                    "client": yt_info.get("client"),
-                }
-                if yt_info
-                else None
-            ),
+            "playUrl": play_url,
+            "source": "JioSaavn 320kbps AAC",
+            "yt": None,
             "saavn": saavn,
         }
     )
