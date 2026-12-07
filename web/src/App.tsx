@@ -279,10 +279,11 @@ export default function App() {
             setStreamLabel('Offline Cache');
             dspRef.current.setLoudnessDb(null, false);
           } else {
+            // Every song plays from JioSaavn; YouTube audio isn't used on the web.
             const info = await resolveStream(song, useSaavnAddon);
             srcUrl = info.playUrl;
-            setStreamLabel(info.saavn ? 'JioSaavn 320kbps AAC' : `YouTube Music (${info.yt?.client ?? 'Audio'})`);
-            dspRef.current.setLoudnessDb(info.yt?.loudnessDb ?? null, normalizeAudio);
+            setStreamLabel('JioSaavn 320kbps AAC');
+            dspRef.current.setLoudnessDb(null, false);
           }
         }
 

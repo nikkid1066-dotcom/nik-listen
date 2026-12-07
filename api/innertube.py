@@ -780,7 +780,18 @@ class InnertubeClient:
             )
         return out
 
+    def _ensure_visitor(self) -> None:
+        # A /player call with no visitor id is far more likely to get YouTube's
+        # "Sign in to confirm you're not a bot"; a fresh serverless instance has none yet.
+        if self.visitor_data:
+            return
+        try:
+            self._post_music("music/get_search_suggestions", {"input": ""})
+        except Exception:  # noqa: BLE001
+            pass
+
     def stream(self, video_id: str) -> dict[str, Any]:
+        self._ensure_visitor()
         last_err = "No playable audio stream found"
         for client_cfg in PLAYER_CLIENTS:
             try:
@@ -844,7 +855,8 @@ def _decrypt_saavn_url(enc: str) -> str | None:
         return None
 
 
-def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any] | None:
+def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = True) -> dict[str, Any] | None:
+    """strict=False is the second try: length and credits needn't match, but the title still must."""
     if not title:
         return None
     ct, ca = clean_track_meta(title, artist)
@@ -879,7 +891,8 @@ def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any]
             dur = float(info.get("duration") or 0)
         except (TypeError, ValueError):
             continue
-        if duration_sec > 0 and abs(dur - duration_sec) > max_delta:
+        # The looser pass ignores length: YouTube's video cuts often run longer than the track.
+        if strict and duration_sec > 0 and abs(dur - duration_sec) > max_delta:
             continue
         rtitle = str(r.get("title") or "")
         if _plain(rtitle) != wanted_title or _versions(rtitle) != wanted_ver:
@@ -891,7 +904,7 @@ def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any]
                 name = _plain(str((entry or {}).get("name") or ""))
                 if name:
                     credited.add(name)
-        if asked_people and not any(p in credited for p in asked_people):
+        if strict and asked_people and not any(p in credited for p in asked_people):
             continue
         enc = info.get("encrypted_media_url")
         if enc:

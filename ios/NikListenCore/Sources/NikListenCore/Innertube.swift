@@ -133,31 +133,71 @@ public actor Innertube {
      */
     private var streamCache: [String: (expiresAt: Date, stream: Stream)] = [:]
 
+    /** Lookups under way, so a tap and a pre-warm for the same song share one request. */
+    private var inFlight: [String: Task<Stream, Error>] = [:]
+
     public func stream(_ videoId: String) async throws -> Stream {
         if let hit = streamCache[videoId], hit.expiresAt > Date() {
             return hit.stream
         }
-        if visitorData == nil {
-            _ = try? await home()
+        if let running = inFlight[videoId] {
+            return try await running.value
         }
+        // The visitor id is nice to have, never worth a whole home-page download before the song starts.
+        if visitorData == nil {
+            Task { _ = try? await self.home() }
+        }
+        let task = Task { try await self.resolveStream(videoId) }
+        inFlight[videoId] = task
+        defer { inFlight[videoId] = nil }
+        let stream = try await task.value
+        streamCache[videoId] = (Date().addingTimeInterval(1500), stream)
+        return stream
+    }
+
+    /**
+     * Asks the two quickest clients at once and takes whichever answers first with a playable
+     * stream; only if both fail are the slower ones tried, one by one.
+     */
+    private func resolveStream(_ videoId: String) async throws -> Stream {
         var lastError: Error = Failure.noStream
-        for client in [PlayerClient.visionOS, .ios, .iosRecent, .androidVR] {
-            do {
-                let response = try await postPlayer(videoId, client)
-                let status = response.o("playabilityStatus").s("status")
-                if let status, status != "OK" {
-                    throw Failure.unplayable(response.o("playabilityStatus").s("reason") ?? status)
-                }
-                if let stream = Self.pickStream(response, client: client) {
-                    streamCache[videoId] = (Date().addingTimeInterval(1500), stream)
+        let raced = await withTaskGroup(of: Result<Stream, Error>.self) { group -> Stream? in
+            for client in [PlayerClient.visionOS, .ios] {
+                group.addTask { await self.tryClient(videoId, client) }
+            }
+            for await result in group {
+                switch result {
+                case let .success(stream):
+                    group.cancelAll()
                     return stream
+                case let .failure(error):
+                    lastError = error
                 }
-                lastError = Failure.noStream
-            } catch {
-                lastError = error
+            }
+            return nil
+        }
+        if let raced { return raced }
+        for client in [PlayerClient.iosRecent, .androidVR] {
+            switch await tryClient(videoId, client) {
+            case let .success(stream): return stream
+            case let .failure(error): lastError = error
             }
         }
         throw lastError
+    }
+
+    private func tryClient(_ videoId: String, _ client: PlayerClient) async -> Result<Stream, Error> {
+        do {
+            let response = try await postPlayer(videoId, client)
+            let status = response.o("playabilityStatus").s("status")
+            if let status, status != "OK" {
+                return .failure(Failure.unplayable(response.o("playabilityStatus").s("reason") ?? status))
+            }
+            if let stream = Self.pickStream(response, client: client) { return .success(stream) }
+            return .failure(Failure.noStream)
+        } catch {
+            return .failure(error)
+        }
     }
 
     /** Pre-warms [videoId] in the background for gapless next-track transitions. */
