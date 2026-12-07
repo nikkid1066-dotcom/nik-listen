@@ -38,7 +38,6 @@ export function Sidebar({
         </div>
         <div>
           <div className="sp-brand-title">nik-listen</div>
-          <div className="sp-brand-sub">OpenTune × Spotui</div>
         </div>
       </div>
 
