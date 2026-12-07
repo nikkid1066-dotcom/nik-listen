@@ -92,6 +92,8 @@ final class Player: ObservableObject {
             guard let self else { return }
             self.isPlaying = status == .playing || (status == .waitingToPlayAtSpecifiedRate && self.player.rate > 0)
             self.isBuffering = status == .waitingToPlayAtSpecifiedRate
+            // Sound is coming out, so any earlier failure (a stale item, a retried stream) no longer applies.
+            if status == .playing { self.error = nil }
             self.updateNowPlaying()
         }.store(in: &cancellables)
     }
@@ -212,6 +214,10 @@ final class Player: ObservableObject {
         position = 0
         duration = Double(song.durationMs) / 1000
         isBuffering = true
+        // Stop listening to the old song's item first: once its loader is gone it can still report
+        // "failed" a moment later, and that must not be taken for the new song failing.
+        itemObservers = []
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         player.pause()
         player.replaceCurrentItem(with: nil)
         updateNowPlaying()
@@ -276,7 +282,9 @@ final class Player: ObservableObject {
         item.audioTimePitchAlgorithm = pitchAlgorithm
         observe(item)
         player.replaceCurrentItem(with: item)
-        if playing { player.play() } else { isBuffering = false }
+        // Start as soon as the first bytes are in, instead of AVPlayer's default of waiting until
+        // it predicts the whole song can play through (that wait was the delay on every tap).
+        if playing { player.playImmediately(atRate: speed) } else { isBuffering = false }
     }
 
     /** YouTube's loudness measure: loud masters come down, as on Android. */
@@ -325,7 +333,8 @@ final class Player: ObservableObject {
         itemObservers = [
             item.observe(\.status) { [weak self] item, _ in
                 Task { @MainActor in
-                    guard let self else { return }
+                    // Only the item that's actually playing counts; an old, replaced one is ignored.
+                    guard let self, self.player.currentItem === item else { return }
                     if item.status == .failed {
                         if let song = self.current, !self.triedFallback {
                             self.triedFallback = true
@@ -339,7 +348,10 @@ final class Player: ObservableObject {
                         self.isBuffering = false
                         self.error = item.error?.localizedDescription ?? "Couldn't play this song"
                     }
-                    if item.status == .readyToPlay, item.duration.isNumeric { self.duration = item.duration.seconds }
+                    if item.status == .readyToPlay {
+                        self.error = nil
+                        if item.duration.isNumeric { self.duration = item.duration.seconds }
+                    }
                 }
             },
         ]
