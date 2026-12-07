@@ -125,7 +125,12 @@ public actor Innertube {
      * AVPlayer can't play WebM/Opus, so an AAC (`audio/mp4`) format is taken,
      * the best one offered; failing that, the HLS manifest the iOS client sends.
      */
+    private var streamCache: [String: (expiresAt: Date, stream: Stream)] = [:]
+
     public func stream(_ videoId: String) async throws -> Stream {
+        if let hit = streamCache[videoId], hit.expiresAt > Date() {
+            return hit.stream
+        }
         if visitorData == nil {
             _ = try? await home()
         }
@@ -137,7 +142,10 @@ public actor Innertube {
                 if let status, status != "OK" {
                     throw Failure.unplayable(response.o("playabilityStatus").s("reason") ?? status)
                 }
-                if let stream = Self.pickStream(response, client: client) { return stream }
+                if let stream = Self.pickStream(response, client: client) {
+                    streamCache[videoId] = (Date().addingTimeInterval(1500), stream)
+                    return stream
+                }
                 lastError = Failure.noStream
             } catch {
                 lastError = error
@@ -146,8 +154,44 @@ public actor Innertube {
         throw lastError
     }
 
-    /** Fallback to JioSaavn 320 kbps AAC via Nik Listen's Vercel API when YouTube playback fails. */
+    /** Pre-warms [videoId] in the background for gapless next-track transitions. */
+    public func prewarm(_ videoId: String) async {
+        _ = try? await stream(videoId)
+    }
+
+    /** Fast JioSaavn 320 kbps AAC lookup via Nik Listen's Vercel API (no YouTube overhead). */
+    public func saavnStream(title: String, artist: String, durationMs: Int64) async -> Stream? {
+        var comps = URLComponents(string: "https://nik-listen.vercel.app/api/saavn")!
+        comps.queryItems = [
+            URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "duration", value: String(max(0, durationMs / 1000))),
+        ]
+        guard let reqUrl = comps.url else { return nil }
+        var req = URLRequest(url: reqUrl, timeoutInterval: 4)
+        req.setValue("NikListen/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = JSON.parse(data),
+              let rawStr = json.o("saavn").s("url"),
+              let url = URL(string: rawStr) else { return nil }
+        return Stream(
+            url: url,
+            headers: [:],
+            isHLS: false,
+            mimeType: "audio/mp4",
+            bitrate: 320_000,
+            loudnessDb: nil,
+            durationMs: durationMs > 0 ? durationMs : nil,
+            contentLength: nil
+        )
+    }
+
+    /** Full fallback via Nik Listen's Vercel API when direct YouTube playback fails. */
     public func saavnFallbackStream(videoId: String, title: String, artist: String, durationMs: Int64) async -> Stream? {
+        if let fast = await saavnStream(title: title, artist: artist, durationMs: durationMs) {
+            return fast
+        }
         var comps = URLComponents(string: "https://nik-listen.vercel.app/api/stream")!
         comps.queryItems = [
             URLQueryItem(name: "videoId", value: videoId),

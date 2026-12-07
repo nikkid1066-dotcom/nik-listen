@@ -834,7 +834,8 @@ def _decrypt_saavn_url(enc: str) -> str | None:
 def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any] | None:
     if not title:
         return None
-    q = f"{title} {artist}".strip()
+    ct, ca = clean_track_meta(title, artist)
+    q = f"{ct} {ca}".strip()
     resp = requests.get(
         "https://www.jiosaavn.com/api.php",
         params={
@@ -847,13 +848,15 @@ def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any]
             "q": q,
         },
         headers={"User-Agent": "Mozilla/5.0"},
-        timeout=8,
+        timeout=6,
     )
     if not resp.ok:
         return None
     results = resp.json().get("results") or []
-    wanted_title = _plain(title)
-    wanted_ver = _versions(title)
+    wanted_title = _plain(ct)
+    wanted_ver = _versions(ct)
+    is_video_upload = bool(VIDEO_WORD_RE.search(title))
+    max_delta = 30 if is_video_upload else 6
     asked_people = [_plain(p) for p in re.split(r",|&| x | feat\.? | featuring | ft\.? | and ", artist, flags=re.IGNORECASE) if _plain(p)]
     for r in results[:8]:
         info = r.get("more_info") or {}
@@ -863,7 +866,7 @@ def find_saavn_320(title: str, artist: str, duration_sec: int) -> dict[str, Any]
             dur = float(info.get("duration") or 0)
         except (TypeError, ValueError):
             continue
-        if duration_sec > 0 and abs(dur - duration_sec) > 3:
+        if duration_sec > 0 and abs(dur - duration_sec) > max_delta:
             continue
         rtitle = str(r.get("title") or "")
         if _plain(rtitle) != wanted_title or _versions(rtitle) != wanted_ver:

@@ -114,6 +114,19 @@ def radio():
         return jsonify({"error": str(exc)}), 502
 
 
+@app.get("/api/saavn")
+def saavn_lookup():
+    title = (request.args.get("title") or "").strip()
+    artist_name = (request.args.get("artist") or "").strip()
+    duration_sec = int(request.args.get("duration") or 0)
+    if not title:
+        return jsonify({"saavn": None}), 400
+    try:
+        return jsonify({"saavn": find_saavn_320(title, artist_name, duration_sec)})
+    except Exception:
+        return jsonify({"saavn": None})
+
+
 @app.get("/api/stream")
 def stream_info():
     video_id = (request.args.get("videoId") or "").strip()

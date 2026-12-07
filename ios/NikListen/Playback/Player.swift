@@ -225,26 +225,31 @@ final class Player: ObservableObject {
         }
         loadTask = Task { [weak self] in
             guard let self else { return }
-            do {
-                let stream = try await Innertube.shared.stream(song.videoId)
-                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
-                self.playStream(stream, for: song, autoplay: play)
-            } catch {
-                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
-                if !self.triedFallback {
-                    self.triedFallback = true
-                    if let fallback = await Innertube.shared.saavnFallbackStream(
-                        videoId: song.videoId, title: song.title, artist: song.artist, durationMs: song.durationMs
-                    ), !Task.isCancelled, self.current?.videoId == song.videoId {
-                        self.playStream(fallback, for: song, autoplay: play)
-                        return
-                    }
+            async let saavnTask = Innertube.shared.saavnStream(
+                title: song.title, artist: song.artist, durationMs: song.durationMs
+            )
+            async let ytTask: Innertube.Stream? = try? await Innertube.shared.stream(song.videoId)
+            if let fastSaavn = await saavnTask, !Task.isCancelled, self.current?.videoId == song.videoId {
+                self.playStream(fastSaavn, for: song, autoplay: play)
+                if self.queue.indices.contains(self.index + 1) {
+                    let nxtId = self.queue[self.index + 1].videoId
+                    Task { await Innertube.shared.prewarm(nxtId) }
                 }
-                self.isBuffering = false
-                self.error = "\(error)"
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
+                return
             }
+            if let yt = await ytTask, !Task.isCancelled, self.current?.videoId == song.videoId {
+                self.playStream(yt, for: song, autoplay: play)
+                if self.queue.indices.contains(self.index + 1) {
+                    let nxtId = self.queue[self.index + 1].videoId
+                    Task { await Innertube.shared.prewarm(nxtId) }
+                }
+                return
+            }
+            guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+            self.isBuffering = false
+            self.error = "Unable to load stream"
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
         }
     }
 
@@ -262,7 +267,7 @@ final class Player: ObservableObject {
             asset.resourceLoader.setDelegate(loader, queue: loader.queue)
             item = AVPlayerItem(asset: asset)
         }
-        item.preferredForwardBufferDuration = 30
+        item.preferredForwardBufferDuration = 5
         setLoudness(stream.loudnessDb)
         if let ms = stream.durationMs, ms > 0 { duration = Double(ms) / 1000 }
         start(item, playing: play)
@@ -469,28 +474,35 @@ final class Player: ObservableObject {
  */
 private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
     let queue = DispatchQueue(label: "com.niklisten.streamloader")
+    private let lock = NSLock()
     private let streamURL: URL
     private let headers: [String: String]
     private var knownLength: Int64?
     private var session: URLSession!
     private var tasks: [Int: AVAssetResourceLoadingRequest] = [:]
+    private var reqToTask: [ObjectIdentifier: URLSessionDataTask] = [:]
 
     init(streamURL: URL, headers: [String: String], knownLength: Int64?) {
         self.streamURL = streamURL
         self.headers = headers
         self.knownLength = knownLength
         super.init()
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.urlCache = nil
         let opQueue = OperationQueue()
-        opQueue.maxConcurrentOperationCount = 1
-        opQueue.underlyingQueue = queue
-        self.session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: opQueue)
+        opQueue.maxConcurrentOperationCount = 6
+        self.session = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
     }
 
     func invalidate() {
-        queue.async { [weak self] in
-            self?.tasks.removeAll()
-            self?.session.invalidateAndCancel()
-        }
+        lock.lock()
+        tasks.removeAll()
+        let active = Array(reqToTask.values)
+        reqToTask.removeAll()
+        lock.unlock()
+        active.forEach { $0.cancel() }
+        session.invalidateAndCancel()
     }
 
     func resourceLoader(
@@ -500,24 +512,30 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         if let infoReq = loadingRequest.contentInformationRequest, loadingRequest.dataRequest == nil {
             infoReq.contentType = UTType.mpeg4Audio.identifier
             infoReq.isByteRangeAccessSupported = true
-            if let len = knownLength, len > 0 {
+            lock.lock()
+            let cachedLen = knownLength
+            lock.unlock()
+            if let len = cachedLen, len > 0 {
                 infoReq.contentLength = len
                 loadingRequest.finishLoading()
                 return true
             }
-            var req = URLRequest(url: streamURL, timeoutInterval: 12)
+            var req = URLRequest(url: streamURL, timeoutInterval: 10)
             req.httpMethod = "GET"
             headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
             req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
             let task = session.dataTask(with: req)
+            lock.lock()
             tasks[task.taskIdentifier] = loadingRequest
+            reqToTask[ObjectIdentifier(loadingRequest)] = task
+            lock.unlock()
             task.resume()
             return true
         }
 
         guard let dataReq = loadingRequest.dataRequest else { return false }
         let start = dataReq.currentOffset > 0 ? dataReq.currentOffset : dataReq.requestedOffset
-        var req = URLRequest(url: streamURL, timeoutInterval: 20)
+        var req = URLRequest(url: streamURL, timeoutInterval: 15)
         req.httpMethod = "GET"
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         if dataReq.requestsAllDataToEndOfResource {
@@ -527,18 +545,22 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         }
         let task = session.dataTask(with: req)
+        lock.lock()
         tasks[task.taskIdentifier] = loadingRequest
+        reqToTask[ObjectIdentifier(loadingRequest)] = task
+        lock.unlock()
         task.resume()
         return true
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
-        if let pair = tasks.first(where: { $0.value === loadingRequest }) {
-            tasks.removeValue(forKey: pair.key)
-            session.getAllTasks { list in
-                list.first(where: { $0.taskIdentifier == pair.key })?.cancel()
-            }
+        lock.lock()
+        let task = reqToTask.removeValue(forKey: ObjectIdentifier(loadingRequest))
+        if let tid = task?.taskIdentifier {
+            tasks.removeValue(forKey: tid)
         }
+        lock.unlock()
+        task?.cancel()
     }
 
     func urlSession(
@@ -547,13 +569,18 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let loadingRequest = tasks[dataTask.taskIdentifier],
-              let http = response as? HTTPURLResponse else {
+        lock.lock()
+        let loadingRequest = tasks[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let loadingRequest, let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             return
         }
         guard (200..<400).contains(http.statusCode) else {
+            lock.lock()
             tasks.removeValue(forKey: dataTask.taskIdentifier)
+            reqToTask.removeValue(forKey: ObjectIdentifier(loadingRequest))
+            lock.unlock()
             let err = NSError(domain: "NikListenStream", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "Stream returned HTTP \(http.statusCode)"
             ])
@@ -561,21 +588,29 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             completionHandler(.cancel)
             return
         }
+        var totalLength: Int64?
         if let cr = http.value(forHTTPHeaderField: "Content-Range"),
            let slash = cr.lastIndex(of: "/"),
            let total = Int64(cr[cr.index(after: slash)...]),
            total > 0 {
-            knownLength = total
+            totalLength = total
         } else if http.statusCode == 200, http.expectedContentLength > 0 {
-            knownLength = http.expectedContentLength
+            totalLength = http.expectedContentLength
         }
+        lock.lock()
+        if let totalLength { knownLength = totalLength }
+        let lenToUse = knownLength
+        lock.unlock()
         if let infoReq = loadingRequest.contentInformationRequest {
             infoReq.contentType = UTType.mpeg4Audio.identifier
             infoReq.isByteRangeAccessSupported = true
-            if let len = knownLength { infoReq.contentLength = len }
+            if let lenToUse { infoReq.contentLength = lenToUse }
         }
         if loadingRequest.dataRequest == nil {
+            lock.lock()
             tasks.removeValue(forKey: dataTask.taskIdentifier)
+            reqToTask.removeValue(forKey: ObjectIdentifier(loadingRequest))
+            lock.unlock()
             loadingRequest.finishLoading()
             completionHandler(.cancel)
             return
@@ -584,12 +619,20 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let loadingRequest = tasks[dataTask.taskIdentifier] else { return }
-        loadingRequest.dataRequest?.respond(with: data)
+        lock.lock()
+        let loadingRequest = tasks[dataTask.taskIdentifier]
+        lock.unlock()
+        loadingRequest?.dataRequest?.respond(with: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let loadingRequest = tasks.removeValue(forKey: task.taskIdentifier) else { return }
+        lock.lock()
+        let loadingRequest = tasks.removeValue(forKey: task.taskIdentifier)
+        if let loadingRequest {
+            reqToTask.removeValue(forKey: ObjectIdentifier(loadingRequest))
+        }
+        lock.unlock()
+        guard let loadingRequest else { return }
         if let error = error as NSError?, error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {
             return
         }
