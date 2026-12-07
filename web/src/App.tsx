@@ -67,6 +67,11 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const dspRef = useRef<DspAudioEngine>(new DspAudioEngine());
   const objectUrlRef = useRef<string | null>(null);
+  // Opening Search puts the cursor in the box so keyboard users can type at once. Only with a
+  // mouse/trackpad: on a touch screen it would throw the on-screen keyboard over the page.
+  const focusSearchInput = useCallback((el: HTMLInputElement | null) => {
+    if (el && window.matchMedia('(pointer: fine)').matches) el.focus();
+  }, []);
   const bcRef = useRef<BroadcastChannel | null>(null);
 
   const [navView, setNavView] = useState<NavView>('home');
@@ -926,6 +931,8 @@ export default function App() {
               >
                 <Search size={19} color="#121212" />
                 <input
+                  ref={focusSearchInput}
+                  aria-label="Search songs, artists and albums"
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
