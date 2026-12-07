@@ -855,12 +855,7 @@ def _decrypt_saavn_url(enc: str) -> str | None:
         return None
 
 
-def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = True) -> dict[str, Any] | None:
-    """strict=False is the second try: length and credits needn't match, but the title still must."""
-    if not title:
-        return None
-    ct, ca = clean_track_meta(title, artist)
-    q = f"{ct} {ca}".strip()
+def _saavn_search(q: str) -> list[dict[str, Any]]:
     resp = requests.get(
         "https://www.jiosaavn.com/api.php",
         params={
@@ -869,48 +864,72 @@ def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = Tr
             "_marker": "0",
             "ctx": "android",
             "api_version": "4",
-            "n": "8",
+            "n": "10",
             "q": q,
         },
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=6,
     )
     if not resp.ok:
+        return []
+    return resp.json().get("results") or []
+
+
+def find_saavn_320(title: str, artist: str, duration_sec: int, strict: bool = True) -> dict[str, Any] | None:
+    """strict=False is the second try: length, credits and spacing needn't match ("ButtaBomma" is
+    "Butta Bomma"), the title alone is searched too, and 160 kbps will do where there's no 320."""
+    if not title:
         return None
-    results = resp.json().get("results") or []
+    ct, ca = clean_track_meta(title, artist)
     wanted_title = _plain(ct)
+    wanted_tight = wanted_title.replace(" ", "")
     wanted_ver = _versions(ct)
     is_video_upload = bool(VIDEO_WORD_RE.search(title))
     max_delta = 30 if is_video_upload else 6
     asked_people = [_plain(p) for p in re.split(r",|&| x | feat\.? | featuring | ft\.? | and ", artist, flags=re.IGNORECASE) if _plain(p)]
-    for r in results[:8]:
-        info = r.get("more_info") or {}
-        if str(info.get("320kbps", "")).lower() != "true":
-            continue
-        try:
-            dur = float(info.get("duration") or 0)
-        except (TypeError, ValueError):
-            continue
-        # The looser pass ignores length: YouTube's video cuts often run longer than the track.
-        if strict and duration_sec > 0 and abs(dur - duration_sec) > max_delta:
-            continue
-        rtitle = str(r.get("title") or "")
-        if _plain(rtitle) != wanted_title or _versions(rtitle) != wanted_ver:
-            continue
-        amap = info.get("artistMap") or {}
-        credited = set()
-        for field in ("primary_artists", "featured_artists", "artists"):
-            for entry in amap.get(field) or []:
-                name = _plain(str((entry or {}).get("name") or ""))
-                if name:
-                    credited.add(name)
-        if strict and asked_people and not any(p in credited for p in asked_people):
-            continue
-        enc = info.get("encrypted_media_url")
-        if enc:
-            url = _decrypt_saavn_url(enc)
+    queries = [f"{ct} {ca}".strip()] if strict else [f"{ct} {ca}".strip(), ct]
+    seen: set[str] = set()
+    for q in queries:
+        for r in _saavn_search(q):
+            rid = str(r.get("id") or "")
+            if rid in seen:
+                continue
+            seen.add(rid)
+            info = r.get("more_info") or {}
+            has_320 = str(info.get("320kbps", "")).lower() == "true"
+            if strict and not has_320:
+                continue
+            try:
+                dur = float(info.get("duration") or 0)
+            except (TypeError, ValueError):
+                continue
+            if strict and duration_sec > 0 and abs(dur - duration_sec) > max_delta:
+                continue
+            rtitle = str(r.get("title") or "")
+            if _versions(rtitle) != wanted_ver:
+                continue
+            if strict:
+                if _plain(rtitle) != wanted_title:
+                    continue
+            elif _plain(rtitle).replace(" ", "") != wanted_tight:
+                continue
+            if strict:
+                amap = info.get("artistMap") or {}
+                credited = set()
+                for field in ("primary_artists", "featured_artists", "artists"):
+                    for entry in amap.get(field) or []:
+                        name = _plain(str((entry or {}).get("name") or ""))
+                        if name:
+                            credited.add(name)
+                if asked_people and not any(p in credited for p in asked_people):
+                    continue
+            enc = info.get("encrypted_media_url")
+            url = _decrypt_saavn_url(enc) if enc else None
             if url:
-                return {"url": url, "kbps": 320, "title": html.unescape(rtitle)}
+                kbps = 320 if has_320 else 160
+                if not has_320:
+                    url = url.replace("_320.mp4", "_160.mp4")
+                return {"url": url, "kbps": kbps, "title": html.unescape(rtitle)}
     return None
 
 
