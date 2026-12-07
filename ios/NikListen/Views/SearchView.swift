@@ -146,7 +146,7 @@ struct SearchView: View {
         guard !q.isEmpty else { return }
         searched = q
         suggestions = []
-        library.addSearch(q)
+        library.recordSearch(q)
         searching = true
         error = nil
         Task {
