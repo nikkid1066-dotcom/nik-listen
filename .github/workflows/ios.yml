@@ -1,0 +1,72 @@
+name: iOS
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests
+        working-directory: ios/NikListenCore
+        run: |
+          swift --version
+          swift test
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 45
+    needs: core
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild -version
+          xcodebuild \
+            -project NikListen.xcodeproj \
+            -scheme NikListen \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 && status=0 || status=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log || true
+          if [ "$status" -ne 0 ] || ! grep -q "BUILD SUCCEEDED" build.log; then tail -n 80 build.log; exit 1; fi
+          test -x build/Build/Products/Release-iphoneos/NikListen.app/NikListen
+
+      - name: Package .ipa
+        id: ipa
+        working-directory: ios
+        run: |
+          file="NikListen-iOS-unsigned.ipa"
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/NikListen.app Payload/
+          zip -qry "$file" Payload
+          ls -la "$file"
+          echo "file=ios/$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NikListen-iOS-unsigned
+          path: ${{ steps.ipa.outputs.file }}

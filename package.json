@@ -1,0 +1,7 @@
+{
+  "name": "nik-listen",
+  "private": true,
+  "scripts": {
+    "dev": "node start-dev.mjs"
+  }
+}

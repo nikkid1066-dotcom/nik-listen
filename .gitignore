@@ -1,0 +1,11 @@
+api/.venv/
+api/__pycache__/
+*.pyc
+web/node_modules/
+web/dist/
+ios/build/
+ios/*.xcodeproj/
+ios/*.ipa
+ios/Payload/
+.vercel/
+.DS_Store
