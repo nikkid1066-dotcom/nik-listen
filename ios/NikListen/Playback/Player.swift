@@ -3,6 +3,7 @@ import Combine
 import MediaPlayer
 import NikListenCore
 import UIKit
+import UniformTypeIdentifiers
 
 /** What happens at the end of the queue, or of the song. */
 enum RepeatMode: String {
@@ -67,6 +68,8 @@ final class Player: ObservableObject {
     private var artworkFor: String?
     private var unshuffled: [Song]?
     private var cancellables = Set<AnyCancellable>()
+    private var resourceLoader: StreamResourceLoader?
+    private var triedFallback = false
     /** The song's loudness level, and the sleep timer's fade on top of it. */
     private var baseVolume: Float = 1
     private var fade: Float = 1
@@ -201,6 +204,9 @@ final class Player: ObservableObject {
     private func load(autoplay play: Bool = true) {
         guard let song = current else { return }
         loadTask?.cancel()
+        resourceLoader?.invalidate()
+        resourceLoader = nil
+        triedFallback = false
         error = nil
         countedPlay = false
         position = 0
@@ -218,24 +224,48 @@ final class Player: ObservableObject {
             return
         }
         loadTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let stream = try await Innertube.shared.stream(song.videoId)
-                guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
-                let asset = AVURLAsset(url: stream.url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
-                let item = AVPlayerItem(asset: asset)
-                item.preferredForwardBufferDuration = 30
-                self.setLoudness(stream.loudnessDb)
-                if let ms = stream.durationMs, ms > 0 { self.duration = Double(ms) / 1000 }
-                self.start(item, playing: play)
+                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+                self.playStream(stream, for: song, autoplay: play)
             } catch {
-                guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
+                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+                if !self.triedFallback {
+                    self.triedFallback = true
+                    if let fallback = await Innertube.shared.saavnFallbackStream(
+                        videoId: song.videoId, title: song.title, artist: song.artist, durationMs: song.durationMs
+                    ), !Task.isCancelled, self.current?.videoId == song.videoId {
+                        self.playStream(fallback, for: song, autoplay: play)
+                        return
+                    }
+                }
                 self.isBuffering = false
                 self.error = "\(error)"
-                // Skip what can't be played rather than stopping the music.
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
             }
         }
+    }
+
+    private func playStream(_ stream: Innertube.Stream, for song: Song, autoplay play: Bool) {
+        resourceLoader?.invalidate()
+        resourceLoader = nil
+        let item: AVPlayerItem
+        if stream.isHLS || stream.headers.isEmpty {
+            item = AVPlayerItem(url: stream.url)
+        } else {
+            let loader = StreamResourceLoader(streamURL: stream.url, headers: stream.headers, knownLength: stream.contentLength)
+            self.resourceLoader = loader
+            let customUrl = URL(string: "nikstream://audio/\(song.videoId)")!
+            let asset = AVURLAsset(url: customUrl)
+            asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+            item = AVPlayerItem(asset: asset)
+        }
+        item.preferredForwardBufferDuration = 30
+        setLoudness(stream.loudnessDb)
+        if let ms = stream.durationMs, ms > 0 { duration = Double(ms) / 1000 }
+        start(item, playing: play)
     }
 
     private func start(_ item: AVPlayerItem, playing: Bool) {
@@ -292,7 +322,19 @@ final class Player: ObservableObject {
             item.observe(\.status) { [weak self] item, _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    if item.status == .failed { self.error = item.error?.localizedDescription ?? "Couldn't play this song" }
+                    if item.status == .failed {
+                        if let song = self.current, !self.triedFallback {
+                            self.triedFallback = true
+                            if let fallback = await Innertube.shared.saavnFallbackStream(
+                                videoId: song.videoId, title: song.title, artist: song.artist, durationMs: song.durationMs
+                            ), self.current?.videoId == song.videoId {
+                                self.playStream(fallback, for: song, autoplay: true)
+                                return
+                            }
+                        }
+                        self.isBuffering = false
+                        self.error = item.error?.localizedDescription ?? "Couldn't play this song"
+                    }
                     if item.status == .readyToPlay, item.duration.isNumeric { self.duration = item.duration.seconds }
                 }
             },
@@ -416,6 +458,145 @@ final class Player: ObservableObject {
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = now
                 }
             }
+        }
+    }
+}
+
+/**
+ * Feeds AVPlayer over URLSession GET Range requests with the client's User-Agent,
+ * avoiding AVURLAsset HEAD requests (which googlevideo rejects with 403) and
+ * CoreMedia's restricted AVURLAssetHTTPHeaderFieldsKey User-Agent handling.
+ */
+private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
+    let queue = DispatchQueue(label: "com.niklisten.streamloader")
+    private let streamURL: URL
+    private let headers: [String: String]
+    private var knownLength: Int64?
+    private var session: URLSession!
+    private var tasks: [Int: AVAssetResourceLoadingRequest] = [:]
+
+    init(streamURL: URL, headers: [String: String], knownLength: Int64?) {
+        self.streamURL = streamURL
+        self.headers = headers
+        self.knownLength = knownLength
+        super.init()
+        let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
+        opQueue.underlyingQueue = queue
+        self.session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: opQueue)
+    }
+
+    func invalidate() {
+        queue.async { [weak self] in
+            self?.tasks.removeAll()
+            self?.session.invalidateAndCancel()
+        }
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        if let infoReq = loadingRequest.contentInformationRequest, loadingRequest.dataRequest == nil {
+            infoReq.contentType = UTType.mpeg4Audio.identifier
+            infoReq.isByteRangeAccessSupported = true
+            if let len = knownLength, len > 0 {
+                infoReq.contentLength = len
+                loadingRequest.finishLoading()
+                return true
+            }
+            var req = URLRequest(url: streamURL, timeoutInterval: 12)
+            req.httpMethod = "GET"
+            headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+            req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+            let task = session.dataTask(with: req)
+            tasks[task.taskIdentifier] = loadingRequest
+            task.resume()
+            return true
+        }
+
+        guard let dataReq = loadingRequest.dataRequest else { return false }
+        let start = dataReq.currentOffset > 0 ? dataReq.currentOffset : dataReq.requestedOffset
+        var req = URLRequest(url: streamURL, timeoutInterval: 20)
+        req.httpMethod = "GET"
+        headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+        if dataReq.requestsAllDataToEndOfResource {
+            req.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
+        } else {
+            let end = start + Int64(dataReq.requestedLength) - 1
+            req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+        }
+        let task = session.dataTask(with: req)
+        tasks[task.taskIdentifier] = loadingRequest
+        task.resume()
+        return true
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
+        if let pair = tasks.first(where: { $0.value === loadingRequest }) {
+            tasks.removeValue(forKey: pair.key)
+            session.getAllTasks { list in
+                list.first(where: { $0.taskIdentifier == pair.key })?.cancel()
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let loadingRequest = tasks[dataTask.taskIdentifier],
+              let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        guard (200..<400).contains(http.statusCode) else {
+            tasks.removeValue(forKey: dataTask.taskIdentifier)
+            let err = NSError(domain: "NikListenStream", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Stream returned HTTP \(http.statusCode)"
+            ])
+            loadingRequest.finishLoading(with: err)
+            completionHandler(.cancel)
+            return
+        }
+        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let slash = cr.lastIndex(of: "/"),
+           let total = Int64(cr[cr.index(after: slash)...]),
+           total > 0 {
+            knownLength = total
+        } else if http.statusCode == 200, http.expectedContentLength > 0 {
+            knownLength = http.expectedContentLength
+        }
+        if let infoReq = loadingRequest.contentInformationRequest {
+            infoReq.contentType = UTType.mpeg4Audio.identifier
+            infoReq.isByteRangeAccessSupported = true
+            if let len = knownLength { infoReq.contentLength = len }
+        }
+        if loadingRequest.dataRequest == nil {
+            tasks.removeValue(forKey: dataTask.taskIdentifier)
+            loadingRequest.finishLoading()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let loadingRequest = tasks[dataTask.taskIdentifier] else { return }
+        loadingRequest.dataRequest?.respond(with: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let loadingRequest = tasks.removeValue(forKey: task.taskIdentifier) else { return }
+        if let error = error as NSError?, error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {
+            return
+        }
+        if let error {
+            loadingRequest.finishLoading(with: error)
+        } else {
+            loadingRequest.finishLoading()
         }
     }
 }

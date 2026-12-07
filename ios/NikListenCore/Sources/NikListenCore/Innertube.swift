@@ -126,8 +126,11 @@ public actor Innertube {
      * the best one offered; failing that, the HLS manifest the iOS client sends.
      */
     public func stream(_ videoId: String) async throws -> Stream {
+        if visitorData == nil {
+            _ = try? await home()
+        }
         var lastError: Error = Failure.noStream
-        for client in [PlayerClient.ios, .iosRecent, .androidVR] {
+        for client in [PlayerClient.androidVR, .ios, .iosRecent] {
             do {
                 let response = try await postPlayer(videoId, client)
                 let status = response.o("playabilityStatus").s("status")
@@ -141,6 +144,36 @@ public actor Innertube {
             }
         }
         throw lastError
+    }
+
+    /** Fallback to JioSaavn 320 kbps AAC via Nik Listen's Vercel API when YouTube playback fails. */
+    public func saavnFallbackStream(videoId: String, title: String, artist: String, durationMs: Int64) async -> Stream? {
+        var comps = URLComponents(string: "https://nik-listen.vercel.app/api/stream")!
+        comps.queryItems = [
+            URLQueryItem(name: "videoId", value: videoId),
+            URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "duration", value: String(max(0, durationMs / 1000))),
+            URLQueryItem(name: "saavn", value: "1"),
+        ]
+        guard let reqUrl = comps.url else { return nil }
+        var req = URLRequest(url: reqUrl, timeoutInterval: 10)
+        req.setValue("NikListen/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = JSON.parse(data),
+              let rawStr = json.o("saavn").s("url") ?? json.s("playUrl"),
+              let url = URL(string: rawStr, relativeTo: URL(string: "https://nik-listen.vercel.app")!)?.absoluteURL else { return nil }
+        return Stream(
+            url: url,
+            headers: [:],
+            isHLS: false,
+            mimeType: "audio/mp4",
+            bitrate: 320_000,
+            loudnessDb: nil,
+            durationMs: durationMs > 0 ? durationMs : nil,
+            contentLength: nil
+        )
     }
 
     /** The best AAC audio format with a plain URL, or the HLS manifest. */
