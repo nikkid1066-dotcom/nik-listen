@@ -151,8 +151,16 @@ def stream_info():
             saavn = find_saavn_320(title, artist_name, duration_sec)
         except Exception:
             saavn = None
+        # YouTube refused this server: a looser JioSaavn match beats no music at all.
+        if not saavn and not yt_info:
+            try:
+                saavn = find_saavn_320(title, artist_name, duration_sec, strict=False)
+            except Exception:
+                saavn = None
 
     if not yt_info and not saavn:
+        if yt_err and "not a bot" in yt_err.lower():
+            yt_err = "YouTube is blocking the server right now and this song isn't on JioSaavn. Try again in a moment."
         return jsonify({"error": yt_err or "No playable stream available"}), 502
 
     proxy_yt = f"/api/stream/proxy?videoId={video_id}"

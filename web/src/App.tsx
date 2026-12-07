@@ -267,6 +267,7 @@ export default function App() {
         }
 
         let srcUrl = '';
+        let saavnBackup: string | null = null;
         if (song.radioStreamUrl) {
           srcUrl = song.radioStreamUrl;
           setStreamLabel('Live Radio');
@@ -279,9 +280,16 @@ export default function App() {
             setStreamLabel('Offline Cache');
             dspRef.current.setLoudnessDb(null, false);
           } else {
-            const info = await resolveStream(song, useSaavnAddon);
+            // YouTube sometimes bot-checks one of the server's instances; a second ask usually lands on another.
+            let info;
+            try {
+              info = await resolveStream(song, useSaavnAddon);
+            } catch {
+              info = await resolveStream(song, true);
+            }
             srcUrl = info.playUrl;
-            setStreamLabel(info.saavn ? 'JioSaavn 320kbps AAC' : `YouTube Music (${info.yt?.client ?? 'Audio'})`);
+            saavnBackup = info.yt && info.saavn ? info.saavn.url : null;
+            setStreamLabel(info.yt ? `YouTube Music (${info.yt.client ?? 'Audio'})` : 'JioSaavn 320kbps AAC');
             dspRef.current.setLoudnessDb(info.yt?.loudnessDb ?? null, normalizeAudio);
           }
         }
@@ -292,7 +300,16 @@ export default function App() {
         (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch =
           remix === 'normal' ? keepPitch : cfg.preservesPitch;
 
-        await audio.play();
+        try {
+          await audio.play();
+        } catch (playErr) {
+          // The YouTube proxy can still be refused on the instance that serves the audio; JioSaavn then.
+          if (!saavnBackup || (playErr instanceof DOMException && playErr.name === 'NotAllowedError')) throw playErr;
+          audio.src = saavnBackup;
+          setStreamLabel('JioSaavn 320kbps AAC');
+          dspRef.current.setLoudnessDb(null, false);
+          await audio.play();
+        }
         setPlaying(true);
 
         if (inRoom && bcRef.current) {
