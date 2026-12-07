@@ -1,13 +1,18 @@
 {
-  "experimentalServices": {
+  "services": {
     "web": {
-      "entrypoint": "web",
-      "framework": "vite",
-      "routePrefix": "/"
+      "root": "web",
+      "rewrites": [
+        { "source": "/(.*)", "destination": "/index.html" }
+      ]
     },
     "api": {
-      "entrypoint": "api/app.py",
-      "routePrefix": "/api"
+      "root": "api",
+      "entrypoint": "app:app"
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "api" } },
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ]
 }
