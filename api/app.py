@@ -10,12 +10,13 @@ import time
 from urllib.parse import quote, urlparse
 
 import requests
-from flask import Flask, Response, jsonify, request, stream_with_context
+from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 from flask_cors import CORS
 
 from innertube import InnertubeClient, fetch_lrclib_lyrics, find_saavn_320
 
-app = Flask(__name__)
+DIST_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web", "dist"))
+app = Flask(__name__, static_folder=DIST_DIR if os.path.isdir(DIST_DIR) else None, static_url_path="")
 CORS(app, expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Type"])
 
 _clients: dict[tuple[str, str], InnertubeClient] = {}
@@ -268,6 +269,19 @@ def radio_stations():
         except Exception:
             continue
     return jsonify({"stations": [], "error": "Radio directory unavailable"}), 502
+
+
+@app.get("/")
+@app.get("/<path:path>")
+def serve_frontend(path: str = ""):
+    if path.startswith("api/"):
+        return jsonify({"error": "Not found"}), 404
+    if os.path.isdir(DIST_DIR):
+        target = os.path.join(DIST_DIR, path)
+        if path and os.path.isfile(target):
+            return send_from_directory(DIST_DIR, path)
+        return send_from_directory(DIST_DIR, "index.html")
+    return jsonify({"status": "ok", "app": "nik-listen"})
 
 
 if __name__ == "__main__":
