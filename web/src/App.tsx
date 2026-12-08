@@ -137,6 +137,7 @@ export default function App() {
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('playlists');
   const [playlistModalSong, setPlaylistModalSong] = useState<Song | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const playSeqRef = useRef(0);
 
   const [roomCode, setRoomCode] = useState('');
   const [inRoom, setInRoom] = useState(false);
@@ -234,6 +235,7 @@ export default function App() {
       const audio = audioRef.current;
       if (!audio) return;
 
+      const seq = ++playSeqRef.current;
       setPlayerError(null);
       setBuffering(true);
       setPositionSec(0);
@@ -292,6 +294,7 @@ export default function App() {
           }
         }
 
+        if (seq !== playSeqRef.current) return;
         audio.src = srcUrl;
         const cfg = REMIX_CONFIGS[remix];
         audio.playbackRate = remix === 'normal' ? speed : cfg.rate;
@@ -299,17 +302,26 @@ export default function App() {
           remix === 'normal' ? keepPitch : cfg.preservesPitch;
 
         await audio.play();
+        if (seq !== playSeqRef.current) return;
         setPlaying(true);
 
         if (inRoom && bcRef.current) {
           bcRef.current.postMessage({ type: 'track', song, at: Date.now() });
         }
       } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Playback failed';
+        const isAbort =
+          (e instanceof DOMException && e.name === 'AbortError') ||
+          msg.toLowerCase().includes('aborted') ||
+          seq !== playSeqRef.current;
+        if (isAbort) return;
         setPlaying(false);
-        setPlayerError(e instanceof Error ? e.message : 'Playback failed');
-        showToast(e instanceof Error ? e.message : 'Playback failed');
+        setPlayerError(msg);
+        showToast(msg);
       } finally {
-        setBuffering(false);
+        if (seq === playSeqRef.current) {
+          setBuffering(false);
+        }
       }
     },
     [inRoom, keepPitch, normalizeAudio, remix, setRecentHistory, showToast, speed, useSaavnAddon],
