@@ -1049,4 +1049,78 @@ button {
   .sp-duration {
     display: none;
   }
+
+  .sp-album-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .sp-fs-cover {
+    max-width: min(78vw, 310px);
+  }
+
+  .sp-fullscreen {
+    padding: 14px 16px calc(24px + env(safe-area-inset-bottom));
+  }
+
+  .sp-topbar,
+  .sp-collection-head,
+  .sp-section-head {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .sp-card,
+  .sp-shelf-card {
+    scroll-snap-align: start;
+  }
+
+  .sp-shelf-track,
+  .sp-hscroll {
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+  }
+
+  .sp-btn,
+  .sp-icon-btn,
+  .sp-mobile-tab {
+    min-height: 40px;
+  }
+}
+
+/* ---- Tablet Optimization (861px - 1100px) ---- */
+@media (min-width: 861px) and (max-width: 1100px) {
+  .sp-shell {
+    grid-template-columns: 205px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 84px;
+  }
+
+  .sp-shell.with-panel {
+    grid-template-columns: 205px minmax(0, 1fr) 275px;
+  }
+
+  .sp-main {
+    padding: 16px 18px 28px;
+  }
+
+  .sp-player-bar {
+    grid-template-columns: minmax(170px, 1fr) minmax(240px, 1.35fr) minmax(150px, 1fr);
+    padding: 0 14px;
+    gap: 10px;
+  }
+
+  .sp-album-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .sp-fullscreen-grid {
+    grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+html,
+body {
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
