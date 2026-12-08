@@ -901,6 +901,12 @@ button {
   flex-direction: column;
   padding: 20px 24px 28px;
   overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.sp-fullscreen-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .sp-fullscreen-grid {
@@ -1036,9 +1042,15 @@ button {
     color: var(--sp-green);
   }
 
+  .sp-fullscreen-overlay {
+    padding: 14px 16px calc(24px + env(safe-area-inset-bottom));
+  }
+
   .sp-fullscreen-grid {
-    grid-template-columns: 1fr;
-    gap: 20px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    width: 100%;
+    max-width: 100%;
   }
 
   .sp-track-row {
