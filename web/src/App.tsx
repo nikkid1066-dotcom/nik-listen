@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchArtist,
@@ -1597,6 +1598,7 @@ export default function App() {
           {toastMsg}
         </div>
       ) : null}
+      <Analytics />
     </div>
   );
 }
