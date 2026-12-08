@@ -96,10 +96,19 @@ async function postMusic(endpoint: string, body: Record<string, unknown>, params
   return data;
 }
 
+function dig(obj: unknown, ...keys: string[]): Record<string, unknown> | undefined {
+  let cur: unknown = obj;
+  for (const k of keys) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  return cur && typeof cur === "object" ? (cur as Record<string, unknown>) : undefined;
+}
+
 function parseResponsiveItem(r: Record<string, unknown>): Song | null {
-  const playlistItem = r.playlistItemData as Record<string, unknown> | undefined;
-  const nav = (r.navigationEndpoint as Record<string, unknown> | undefined)?.watchEndpoint as Record<string, unknown> | undefined;
-  const overlayBtn = ((((r.overlay as Record<string, unknown> | undefined)?.musicItemThumbnailOverlayRenderer as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined)?.musicPlayButtonRenderer as Record<string, unknown> | undefined)?.playNavigationEndpoint as Record<string, unknown> | undefined)?.watchEndpoint as Record<string, unknown> | undefined;
+  const playlistItem = dig(r, "playlistItemData");
+  const nav = dig(r, "navigationEndpoint", "watchEndpoint");
+  const overlayBtn = dig(r, "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint");
   const videoId = String(playlistItem?.videoId || nav?.videoId || overlayBtn?.videoId || "");
   if (!videoId) return null;
 
