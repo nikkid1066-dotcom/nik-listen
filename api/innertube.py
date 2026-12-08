@@ -128,7 +128,7 @@ def _first_run_text(obj: Any) -> str | None:
     return str(simple) if isinstance(simple, str) and simple else None
 
 
-def _best_thumbnail(thumbnails: Any, size: int = 544) -> str | None:
+def _best_thumbnail(thumbnails: Any, size: int = 1080) -> str | None:
     if not isinstance(thumbnails, list) or not thumbnails:
         return None
     best = max(
@@ -141,9 +141,13 @@ def _best_thumbnail(thumbnails: Any, size: int = 544) -> str | None:
     url = str(best["url"])
     if url.startswith("//"):
         url = "https:" + url
-    if "lh3.googleusercontent.com" in url and "=" in url:
+    if ("googleusercontent.com" in url or "ggpht.com" in url) and "=" in url:
         base = url.rsplit("=", 1)[0]
-        return f"{base}=w{size}-h{size}-l90-rj"
+        return f"{base}=w{size}-h{size}-l95-rj"
+    if "i.ytimg.com" in url or "img.youtube.com" in url:
+        for low in ("/default.jpg", "/mqdefault.jpg", "/hqdefault.jpg"):
+            if low in url:
+                return url.replace(low, "/hq720.jpg")
     return url
 
 
