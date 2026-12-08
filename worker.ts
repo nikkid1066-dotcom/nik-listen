@@ -360,15 +360,19 @@ async function resolveSaavn320(title: string, artist: string): Promise<string | 
   return null;
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
-  });
+function jsonResponse(data: unknown, status = 200, cacheSec = 0): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*"
+  };
+  if (cacheSec > 0 && status === 200) {
+    headers["Cache-Control"] = `public, max-age=${cacheSec}`;
+  }
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -376,21 +380,26 @@ export default {
       return jsonResponse({ status: "ok", app: "nik-listen", runtime: "cloudflare-worker" });
     }
 
-    if (path === "/api/home") {
-      return jsonResponse(await handleHome(url.searchParams.get("continuation")));
-    }
+    if (path === "/api/home" || path === "/api/explore" || path === "/api/search") {
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cached = await cache.match(request);
+      if (cached) return cached;
 
-    if (path === "/api/explore") {
-      const raw = await postMusic("browse", { browseId: "FEmusic_explore" });
-      const tabs = (((raw.contents as Record<string, unknown> | undefined)?.singleColumnBrowseResultsRenderer as Record<string, unknown> | undefined)?.tabs as Record<string, unknown>[]) || [{}];
-      const sec = ((tabs[0]?.tabRenderer as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined)?.sectionListRenderer as Record<string, unknown> | undefined;
-      return jsonResponse({ shelves: parseShelves((sec?.contents as unknown[]) || []), moods: [] });
-    }
-
-    if (path === "/api/search") {
-      const q = url.searchParams.get("q")?.trim() || "";
-      if (!q) return jsonResponse({ error: "Missing query" }, 400);
-      return jsonResponse(await handleSearch(q));
+      let resp: Response;
+      if (path === "/api/home") {
+        resp = jsonResponse(await handleHome(url.searchParams.get("continuation")), 200, 300);
+      } else if (path === "/api/explore") {
+        const raw = await postMusic("browse", { browseId: "FEmusic_explore" });
+        const tabs = (((raw.contents as Record<string, unknown> | undefined)?.singleColumnBrowseResultsRenderer as Record<string, unknown> | undefined)?.tabs as Record<string, unknown>[]) || [{}];
+        const sec = ((tabs[0]?.tabRenderer as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined)?.sectionListRenderer as Record<string, unknown> | undefined;
+        resp = jsonResponse({ shelves: parseShelves((sec?.contents as unknown[]) || []), moods: [] }, 200, 300);
+      } else {
+        const q = url.searchParams.get("q")?.trim() || "";
+        if (!q) return jsonResponse({ error: "Missing query" }, 400);
+        resp = jsonResponse(await handleSearch(q), 200, 180);
+      }
+      ctx.waitUntil(cache.put(request, resp.clone()));
+      return resp;
     }
 
     if (path === "/api/suggestions") {
@@ -478,19 +487,57 @@ export default {
     }
 
     if (path === "/api/lyrics") {
-      const title = url.searchParams.get("title") || "";
-      const artist = url.searchParams.get("artist") || "";
+      const rawTitle = url.searchParams.get("title") || "";
+      const rawArtist = url.searchParams.get("artist") || "";
       const duration = url.searchParams.get("duration") || "210";
+      const cleanTitle = rawTitle
+        .replace(/\(feat\.[^)]*\)/gi, "")
+        .replace(/\(from[^)]*\)/gi, "")
+        .replace(/\[[^\]]*\]/g, "")
+        .replace(/\s*-\s*(lyrical|official|audio|video).*$/i, "")
+        .trim();
+      const cleanArtist = rawArtist.split(",")[0].trim();
+
       try {
-        const r = await fetch(`https://lrclib.net/api/get?track_name=${encodeURIComponent(title)}&artist_name=${encodeURIComponent(artist)}&duration=${encodeURIComponent(duration)}`, {
-          headers: { "User-Agent": "NikListen/1.0" }
-        });
-        if (!r.ok) return jsonResponse({ found: false, syncedLyrics: null, plainLyrics: null });
-        const d = (await r.json()) as Record<string, unknown>;
+        const headers = { "User-Agent": "NikListen/1.0" };
+        let match: Record<string, unknown> | null = null;
+
+        const r1 = await fetch(
+          `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle || rawTitle)}&artist_name=${encodeURIComponent(cleanArtist || rawArtist)}&duration=${encodeURIComponent(duration)}`,
+          { headers }
+        );
+        if (r1.ok) {
+          match = (await r1.json()) as Record<string, unknown>;
+        }
+
+        if (!match?.syncedLyrics) {
+          const r2 = await fetch(
+            `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle || rawTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`,
+            { headers }
+          );
+          if (r2.ok) {
+            const list = (await r2.json()) as Record<string, unknown>[];
+            const best = list.find((x) => x.syncedLyrics) || list[0];
+            if (best) match = best;
+          }
+        }
+
+        if (!match?.syncedLyrics) {
+          const r3 = await fetch(
+            `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`,
+            { headers }
+          );
+          if (r3.ok) {
+            const list = (await r3.json()) as Record<string, unknown>[];
+            const best = list.find((x) => x.syncedLyrics) || list[0];
+            if (best) match = best;
+          }
+        }
+
         return jsonResponse({
-          found: Boolean(d.syncedLyrics || d.plainLyrics),
-          syncedLyrics: d.syncedLyrics || null,
-          plainLyrics: d.plainLyrics || null,
+          found: Boolean(match?.syncedLyrics || match?.plainLyrics),
+          syncedLyrics: match?.syncedLyrics || null,
+          plainLyrics: match?.plainLyrics || null,
           source: "LRCLIB"
         });
       } catch {

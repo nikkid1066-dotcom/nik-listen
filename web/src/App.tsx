@@ -236,6 +236,7 @@ export default function App() {
       if (!audio) return;
 
       const seq = ++playSeqRef.current;
+      audio.pause();
       setPlayerError(null);
       setBuffering(true);
       setPositionSec(0);
@@ -350,9 +351,9 @@ export default function App() {
     [autoplay, loadTrack],
   );
 
-  const playNext = useCallback(async () => {
+  const playNext = useCallback(async (fromEnded = false) => {
     if (!queue.length) return;
-    if (repeatMode === 'one') {
+    if (repeatMode === 'one' && fromEnded) {
       if (audioRef.current) {
         audioRef.current.currentTime = 0;
         await audioRef.current.play().catch(() => {});
@@ -360,7 +361,10 @@ export default function App() {
       return;
     }
     if (shuffle && queue.length > 1) {
-      const rand = Math.floor(Math.random() * queue.length);
+      let rand = queueIndex;
+      while (rand === queueIndex) {
+        rand = Math.floor(Math.random() * queue.length);
+      }
       setQueueIndex(rand);
       void loadTrack(queue[rand]);
       return;
@@ -439,7 +443,7 @@ export default function App() {
     };
     const onEnded = () => {
       dspRef.current.setFade(1);
-      void playNext();
+      void playNext(true);
     };
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('ended', onEnded);

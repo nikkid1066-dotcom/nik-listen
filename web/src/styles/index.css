@@ -1098,6 +1098,24 @@ button {
   .sp-mobile-tab {
     min-height: 40px;
   }
+
+  .sp-card,
+  .sp-shelf-card,
+  .sp-track-row {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* ---- Small Phone Optimization (<= 420px) ---- */
+@media (max-width: 420px) {
+  .sp-main {
+    padding: 10px 10px 154px;
+  }
+
+  .sp-fs-cover {
+    max-width: min(82vw, 270px);
+  }
 }
 
 /* ---- Tablet Optimization (861px - 1100px) ---- */
