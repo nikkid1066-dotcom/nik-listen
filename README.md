@@ -1,6 +1,6 @@
 # nik-listen
 
-**Nik Listen** combines [OpenTune](https://github.com/justshivv/Opentune)'s music engine & native SwiftUI iOS architecture with the **Spotui** dark design system (`#0B0B0F` background, `#2A2A2A` cards & shortcut grid, `#1ED760` Spotui green accent, `#E8622C` orange avatar badge, `#2E2744` floating mobile MiniPlayer).
+**Nik Listen**  music engine & native SwiftUI iOS architecture  (`#0B0B0F` background, `#2A2A2A` cards & shortcut grid, `#1ED760` Spotui green accent, `#E8622C` orange avatar badge, `#2E2744` floating mobile MiniPlayer).
 
 ## Structure
 
