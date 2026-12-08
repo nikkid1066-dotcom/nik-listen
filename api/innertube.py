@@ -540,10 +540,79 @@ class InnertubeClient:
             shelves = _parse_shelves_from_contents([{"musicCarouselShelfRenderer": c} for c in carousels])
             sec_cont = (raw.get("continuationContents") or {}).get("sectionListContinuation") or {}
         else:
+            tollywood_shelves: list[dict[str, Any]] = []
+            try:
+                t_hits = self.search("Tollywood Telugu latest hit songs")
+                t_tracks = t_hits.get("tracks") or []
+                if t_tracks:
+                    tollywood_shelves.append(
+                        {
+                            "title": "Tollywood Top Hits",
+                            "items": [
+                                {
+                                    "title": s["title"],
+                                    "subtitle": s["artist"],
+                                    "thumbnailUrl": s["thumbnailUrl"],
+                                    "videoId": s["videoId"],
+                                    "browseId": None,
+                                    "explicit": s.get("isExplicit", False),
+                                    "song": s,
+                                }
+                                for s in t_tracks[:12]
+                            ],
+                        }
+                    )
+                t_pl = self.search("Tollywood Telugu hit playlists")
+                t_playlists = [
+                    b
+                    for b in (t_pl.get("browse") or [])
+                    if b.get("type") in ("playlist", "album") and b.get("browseId")
+                ]
+                if t_playlists:
+                    tollywood_shelves.append(
+                        {
+                            "title": "Tollywood Playlists",
+                            "items": [
+                                {
+                                    "title": b["title"],
+                                    "subtitle": b.get("subtitle") or "Tollywood Playlist",
+                                    "thumbnailUrl": b.get("thumbnailUrl"),
+                                    "videoId": None,
+                                    "browseId": b["browseId"],
+                                    "explicit": False,
+                                    "song": None,
+                                }
+                                for b in t_playlists[:12]
+                            ],
+                        }
+                    )
+                t_mass = self.search("Telugu mass melody trending songs")
+                m_tracks = t_mass.get("tracks") or []
+                if m_tracks:
+                    tollywood_shelves.append(
+                        {
+                            "title": "Telugu Mass & Melody",
+                            "items": [
+                                {
+                                    "title": s["title"],
+                                    "subtitle": s["artist"],
+                                    "thumbnailUrl": s["thumbnailUrl"],
+                                    "videoId": s["videoId"],
+                                    "browseId": None,
+                                    "explicit": s.get("isExplicit", False),
+                                    "song": s,
+                                }
+                                for s in m_tracks[:12]
+                            ],
+                        }
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
             raw = self._post_music("browse", {"browseId": "FEmusic_home"})
             tab = ((raw.get("contents") or {}).get("singleColumnBrowseResultsRenderer") or {}).get("tabs") or [{}]
             sec_cont = (tab[0].get("tabRenderer") or {}).get("content", {}).get("sectionListRenderer") or {}
-            shelves = _parse_shelves_from_contents(sec_cont.get("contents") or [])
+            shelves = tollywood_shelves + _parse_shelves_from_contents(sec_cont.get("contents") or [])
         next_token = None
         conts = sec_cont.get("continuations") or []
         if conts and isinstance(conts[0], dict):
